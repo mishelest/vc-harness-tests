@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vsphere-client"                      # STAND-IN package. Replaced by your real library (see PROMPT_FOR_CLAUDE.md)
+version = "0.0.0"
+description = "Stand-in vSphere client used to build and validate the test-suite skeleton"
+requires-python = ">=3.8"
+dependencies = [
+    "pyvmomi>=8.0,<9",                       # baseline today. Later: the pyvmomi shipped with the VCF SDK
+    "requests",                              # guest file upload/download over HTTPS
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest<8.4",                            # 8.4 dropped Python 3.8
+    "pytest-html",                           # self-contained HTML report
+    "pytest-xdist",                          # parallel runs: pytest -n auto
+    "pytest-cov",                            # coverage
+    "pytest-timeout",                        # a hung test fails instead of hanging the pipeline
+    "cryptography",                          # generates the throw-away CA used for TLS in tests
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# --------------------------------------------------------------------------
+# pytest
+# --------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]                       # lets tests do: from support.xxx import ...
+timeout = 120                                # seconds per test (hang protection)
+log_level = "INFO"                           # captured logs are shown in the HTML report
+render_collapsed = "all"                     # HTML report: rows are collapsed, click to expand
+addopts = """
+  -rfE
+  --strict-markers
+  --html=reports/report.html --self-contained-html
+  --junitxml=reports/junit.xml
+  --cov=vsphere_client
+  --cov-report=term-missing:skip-covered
+  --cov-report=html:reports/coverage
+  --cov-report=xml:reports/coverage.xml
+"""
+# Every test gets exactly one "tier" marker automatically (from its folder).
+# Extra markers describe WHAT a test needs; see README.md.
+markers = [
+    "unit: no network, no vcsim, runs in milliseconds",
+    "contract: public API behaviour; runs on vcsim (default) or on a lab vCenter (--target lab)",
+    "faults: failure injection through the fault proxy; vcsim only",
+    "lab: needs a real lab vCenter; skipped unless --target lab",
+    "guest: uses VMware guest operations (upload/download/run script)",
+    "vcsim_gap: known vcsim limitation; skipped on vcsim, runs on the lab. Needs a reason string",
+    "quirk: pins today's behaviour that is probably a bug; decide per test whether to keep it",
+    "slow: takes more than ~5 seconds",
+]
+filterwarnings = [
+    "error::pytest.PytestUnraisableExceptionWarning",
+    "ignore::DeprecationWarning:pyVmomi.*",
+    "ignore::DeprecationWarning:pyVim.*",
+    "ignore:Python 3.8 is no longer supported",   # cryptography's own notice on 3.8
+]
+
+[tool.coverage.run]
+branch = true
+source = ["vsphere_client"]

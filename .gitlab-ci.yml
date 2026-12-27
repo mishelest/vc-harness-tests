@@ -1,0 +1,135 @@
+# GitLab pipeline for the vSphere client tests.
+#
+#   unit      fast, no simulator                         -> every push / MR
+#   contract  public API on the vcsim simulator          -> every push / MR
+#   faults    failure injection on vcsim                 -> every push / MR
+#   lab       real lab vCenter                           -> MANUAL button, and nightly on a schedule
+#
+# unit / contract / faults run twice (a "matrix"): Python 3.8 (today) and 3.12 (target).
+# Delete a version from PYTHON_VERSION below when you drop it.
+#
+# What you get in GitLab after a run:
+#   * Pipeline > Tests tab         every test with pass/fail/skip (from reports/junit.xml)
+#   * Job > Browse artifacts       reports/report.html (open it: filters, logs, durations),
+#                                  reports/summary.md  (the table-per-tier summary),
+#                                  reports/coverage/index.html
+#   * MR page                      test summary + coverage numbers
+#   * Job log (last lines)         the same per-tier table, plus why tests were skipped
+
+stages: [test, lab]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  VCSIM_VERSION: "v0.52.0"        # keep in sync with scripts/install_vcsim.sh
+
+# ---------------------------------------------------------------------------
+# Shared settings (jobs starting with "." are templates, they do not run by themselves)
+# ---------------------------------------------------------------------------
+.python-matrix:
+  image: python:${PYTHON_VERSION}   # the full image: it contains curl, tar, openssl
+  parallel:
+    matrix:
+      - PYTHON_VERSION: ["3.8", "3.12"]
+  cache:
+    - key: "pip-${PYTHON_VERSION}"
+      paths: [.cache/pip]
+    - key: "vcsim-${VCSIM_VERSION}"
+      paths: [.tools]
+  artifacts:
+    when: always                    # keep the reports even (especially!) when tests fail
+    expire_in: 30 days
+    name: "reports-${CI_JOB_NAME_SLUG}"
+    paths: [reports/]
+    reports:
+      junit: reports/junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: reports/coverage.xml
+  coverage: '/^TOTAL\s+.*\s(\d+(?:\.\d+)?%)$/'
+
+.install-test-deps:
+  before_script:
+    - python -m pip install -e ".[test]"
+
+.install-vcsim:
+  before_script:
+    - python -m pip install -e ".[test]"
+    - scripts/install_vcsim.sh      # downloads the pinned simulator binary and verifies its checksum
+
+# ---------------------------------------------------------------------------
+# Tests on the simulator
+# ---------------------------------------------------------------------------
+unit:
+  stage: test
+  extends: [.python-matrix, .install-test-deps]
+  script:
+    - python -m pytest tests/unit -n auto
+
+contract:
+  stage: test
+  extends: [.python-matrix, .install-vcsim]
+  script:
+    - python -m pytest tests/contract -n auto
+
+faults:
+  stage: test
+  extends: [.python-matrix, .install-vcsim]
+  script:
+    - python -m pytest tests/faults -n auto
+
+# ---------------------------------------------------------------------------
+# Real lab vCenter (never automatic on merge requests)
+# ---------------------------------------------------------------------------
+# Needs these CI/CD variables (Settings > CI/CD > Variables, mark secrets "Masked"
+# and "Protected"): every VSPHERE_LAB_* name listed in .env.lab.example.
+# `tags: [lab]` must match a runner that can reach the lab vCenter network.
+lab:
+  stage: lab
+  image: python:3.12
+  tags: [lab]
+  resource_group: lab-vcenter       # only one lab run at a time (they share one sandbox folder)
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      allow_failure: true
+    - when: manual
+      allow_failure: true
+  before_script:
+    - python -m pip install -e ".[test]"
+  script:
+    - python -m pytest tests/contract tests/lab --target lab -n 2
+  cache:
+    - key: "pip-lab"
+      paths: [.cache/pip]
+  artifacts:
+    when: always
+    expire_in: 30 days
+    name: "reports-lab"
+    paths: [reports/]
+    reports:
+      junit: reports/junit.xml
+
+# ---------------------------------------------------------------------------
+# One-off diagnostic: "what can our runners do?"   Click "play" on it once.
+# ---------------------------------------------------------------------------
+runner-probe:
+  stage: test
+  image: python:3.12
+  rules:
+    - when: manual
+      allow_failure: true
+  script:
+    - uname -a
+    - python --version
+    - id
+    - (docker version 2>&1 | head -3) || echo "no docker (not needed for this suite)"
+    - curl -sSI --max-time 10 https://github.com/vmware/govmomi/releases | head -1 || echo "NO access to github.com (mirror the vcsim binary internally)"
+    - curl -sSI --max-time 10 https://pypi.org/simple/pyvmomi/ | head -1 || echo "NO access to pypi.org (use an internal package index)"
+    - 'echo "lab vCenter reachable from THIS runner? Use the lab job (tags: [lab]) for that."'

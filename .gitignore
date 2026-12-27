@@ -1,0 +1,16 @@
+.venv/
+.venv*/
+.tools/
+reports/
+.scratch/
+.cache/
+.tmp-tests/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.env
+# real lab credentials: NEVER commit
+.env.lab
+.ruff_cache/
